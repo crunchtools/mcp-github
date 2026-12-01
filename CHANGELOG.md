@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `get_failed_job_logs_tool` reads each failed job's whole cleaned log, bounded by the 256 KiB byte budget rather than a 200-line (at most 1000-line) tail, so a failing step's error lines are no longer cut off: the `failure_summary` scans all of it, and `include_raw_log=true` returns all of it for a gateway to compress. `tail_lines` is now optional and uncapped; the log stays opt-in (a2140).
 
 ### Fixed
 

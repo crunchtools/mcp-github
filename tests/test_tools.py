@@ -1516,7 +1516,7 @@ class TestFailedJobLogs:
 
     @pytest.mark.asyncio
     async def test_summary_keeps_the_failure_signal_and_omits_the_raw_log(self) -> None:
-        """The default returns the cause lines, not the whole tail, and no raw log."""
+        """The default returns the cause lines, not the whole log, and no raw log."""
         from mcp_github_crunchtools.tools import get_failed_job_logs
 
         raw = (
@@ -1544,15 +1544,15 @@ class TestFailedJobLogs:
         assert "##[error]Process completed with exit code 1." in summary
         # Lines carrying no failure signal are dropped — including the payload a
         # security repo's own test output quotes, which is why the summary (not
-        # the raw tail) is the default.
+        # the log) is the default.
         assert not any("exfiltrate secrets" in line for line in summary)
         assert "collecting ..." not in summary
         assert "tests/test_x.py::test_ok PASSED" not in summary
         assert job["summary_lines"] == len(summary)
 
     @pytest.mark.asyncio
-    async def test_include_raw_log_adds_the_full_tail(self) -> None:
-        """With include_raw_log the raw tail returns alongside the summary."""
+    async def test_include_raw_log_adds_the_whole_log(self) -> None:
+        """With include_raw_log the log returns alongside the summary."""
         from mcp_github_crunchtools.tools import get_failed_job_logs
 
         raw = (
@@ -1563,14 +1563,14 @@ class TestFailedJobLogs:
         backend = _LogBackend(jobs=[_failed_job(2)], logs={2: raw})
 
         with _patch_transport(backend):
-            default = await get_failed_job_logs(owner="o", repo="r", run_id=77)
+            summary_only = await get_failed_job_logs(owner="o", repo="r", run_id=77)
             full = await get_failed_job_logs(owner="o", repo="r", run_id=77, include_raw_log=True)
 
-        assert "log" not in default["jobs"][0]
-        assert default["jobs"][0]["failure_summary"]
+        assert "log" not in summary_only["jobs"][0]
+        assert summary_only["jobs"][0]["failure_summary"]
         assert "noise one" in full["jobs"][0]["log"]
         assert full["jobs"][0]["log"].endswith("##[error]Process completed with exit code 1.")
-        assert full["jobs"][0]["failure_summary"] == default["jobs"][0]["failure_summary"]
+        assert full["jobs"][0]["failure_summary"] == summary_only["jobs"][0]["failure_summary"]
 
     @pytest.mark.asyncio
     async def test_token_is_not_sent_to_the_redirect_target(self) -> None:
@@ -1627,11 +1627,13 @@ class TestFailedJobLogs:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("requested", "used"),
-        [(5000, 1000), (1000, 1000), (0, 200), (-3, 200)],
+        ("requested", "used", "lines"),
+        [(None, None, 1500), (0, None, 1500), (-3, None, 1500), (5000, 5000, 1500), (10, 10, 10)],
     )
-    async def test_tail_lines_is_bounded(self, requested: int, used: int) -> None:
-        """tail_lines is capped at the maximum; a non-positive value is the default."""
+    async def test_tail_lines_is_optional_and_uncapped(
+        self, requested: int | None, used: int | None, lines: int
+    ) -> None:
+        """Unset or non-positive returns the whole log; a positive value is not capped."""
         from mcp_github_crunchtools.tools import get_failed_job_logs
 
         backend = _LogBackend(jobs=[_failed_job(2)], logs={2: _log_lines(1500)})
@@ -1642,8 +1644,36 @@ class TestFailedJobLogs:
             )
 
         assert result["tail_lines"] == used
-        assert result["jobs"][0]["log_lines"] == used
+        assert result["jobs"][0]["log_lines"] == lines
+        assert result["jobs"][0]["truncated"] is False
         assert result["jobs"][0]["log"].endswith("line 1500")
+
+    @pytest.mark.asyncio
+    async def test_error_far_from_the_end_is_not_cut_off(self) -> None:
+        """A failing check followed by 1000+ lines of later output still shows.
+
+        The default summary carries its error line; the opt-in log carries all of it.
+        """
+        from mcp_github_crunchtools.tools import get_failed_job_logs
+
+        raw = (
+            _log_lines(50, text="setup")
+            + b"check ruff: src/x.py:3:1: F401 'os' imported but unused\n"
+            + b"##[error]ruff failed with exit code 1\n"
+            + _log_lines(1200, text="check pytest: passed")
+        )
+        backend = _LogBackend(jobs=[_failed_job(2)], logs={2: raw})
+
+        with _patch_transport(backend):
+            default = await get_failed_job_logs(owner="o", repo="r", run_id=77)
+            result = await get_failed_job_logs(owner="o", repo="r", run_id=77, include_raw_log=True)
+
+        assert "##[error]ruff failed with exit code 1" in default["jobs"][0]["failure_summary"]
+        job = result["jobs"][0]
+        assert job["truncated"] is False
+        assert job["log_lines"] == 1252
+        assert "check ruff: src/x.py:3:1: F401 'os' imported but unused" in job["log"]
+        assert "##[error]ruff failed with exit code 1" in job["failure_summary"]
 
     @pytest.mark.asyncio
     async def test_byte_cap_cuts_a_long_log_and_says_so(self) -> None:
@@ -1654,9 +1684,7 @@ class TestFailedJobLogs:
         backend = _LogBackend(jobs=[_failed_job(2)], logs={2: _log_lines(1000, text="x" * 2000)})
 
         with _patch_transport(backend):
-            result = await get_failed_job_logs(
-                owner="o", repo="r", run_id=77, tail_lines=1000, include_raw_log=True
-            )
+            result = await get_failed_job_logs(owner="o", repo="r", run_id=77, include_raw_log=True)
 
         job = result["jobs"][0]
         assert result["truncated"] is True
@@ -1683,9 +1711,7 @@ class TestFailedJobLogs:
         )
 
         with _patch_transport(backend):
-            result = await get_failed_job_logs(
-                owner="o", repo="r", run_id=77, tail_lines=1000, include_raw_log=True
-            )
+            result = await get_failed_job_logs(owner="o", repo="r", run_id=77, include_raw_log=True)
 
         assert result["failed_job_count"] == MAX_FAILED_JOB_LOGS + 2
         assert result["failed_jobs_omitted"] == 2
