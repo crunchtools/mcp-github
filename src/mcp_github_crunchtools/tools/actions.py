@@ -21,10 +21,9 @@ from ..models import (
 # A run's jobs are read at MAX_PER_PAGE per request, up to this many.
 MAX_RUN_JOBS = 3 * MAX_PER_PAGE
 
-DEFAULT_LOG_TAIL_LINES = 200
-MAX_LOG_TAIL_LINES = 1000
 # Logs are returned for at most this many failed jobs of one run, and all the
-# log text of one result together stays within MAX_LOG_TOTAL_BYTES.
+# log text of one result together stays within MAX_LOG_TOTAL_BYTES. That byte
+# budget is the only bound on a job's log: it is returned whole when it fits.
 MAX_FAILED_JOB_LOGS = 5
 MAX_LOG_TOTAL_BYTES = 256 * 1024
 FAILED_JOB_CONCLUSIONS = frozenset({"failure", "timed_out"})
@@ -271,12 +270,12 @@ async def get_workflow_run(
     }
 
 
-def _tail_log(download: dict[str, Any], tail_lines: int, max_bytes: int) -> dict[str, Any]:
-    """Clean a downloaded log tail and cut it to tail_lines and max_bytes.
+def _tail_log(download: dict[str, Any], tail_lines: int | None, max_bytes: int) -> dict[str, Any]:
+    """Clean a downloaded log and cut it to max_bytes (and tail_lines, if set).
 
     ANSI escapes and the leading timestamp of each line are removed. The
-    result is marked truncated when the byte limits left fewer lines than
-    were asked for.
+    result is marked truncated when a byte limit dropped the start of the log;
+    a requested ``tail_lines`` cut is not a truncation.
     """
     lines = download["content"].lstrip("\ufeff").split("\n")
     if download["truncated"]:
@@ -285,10 +284,13 @@ def _tail_log(download: dict[str, Any], tail_lines: int, max_bytes: int) -> dict
     if lines and not lines[-1]:
         lines.pop()
 
-    short = download["truncated"] and len(lines) < tail_lines
+    if tail_lines is None:
+        short = download["truncated"]
+    else:
+        short = download["truncated"] and len(lines) < tail_lines
+        lines = lines[-tail_lines:]
     text = "\n".join(
-        _LOG_TIMESTAMP.sub("", _ANSI_ESCAPE.sub("", line.rstrip("\r")))
-        for line in lines[-tail_lines:]
+        _LOG_TIMESTAMP.sub("", _ANSI_ESCAPE.sub("", line.rstrip("\r"))) for line in lines
     )
 
     encoded = text.encode()
@@ -311,10 +313,9 @@ _SUMMARY_MAX_BYTES = 16 * 1024
 
 #: Lines that carry a failure's cause rather than the output around it. A failed
 #: job's log can run to the byte cap and, in a security repo, quote attack
-#: corpora verbatim; the distilled summary is what an operator needs to see the
-#: cause and is small enough that a scanning gateway delivers it, where the raw
-#: tail is flagged and withheld. Each cleaned line is tested on its own, so ``^``
-#: anchors that line.
+#: corpora verbatim; the distilled summary puts the cause up front and is small
+#: enough that a scanning gateway delivers it even where it withholds the log.
+#: Each cleaned line is tested on its own, so ``^`` anchors that line.
 _FAILURE_SIGNAL = re.compile(
     r"(?i)"
     r"\#\#\[error\]|::error|"  # GitHub Actions error annotations
@@ -329,16 +330,15 @@ _FAILURE_SIGNAL = re.compile(
 
 
 def _failure_summary(log_text: str) -> dict[str, Any]:
-    """Pull the failure-signal lines out of a cleaned log tail.
+    """Pull the failure-signal lines out of a cleaned log.
 
     Keeps only the lines that name the cause (error annotations, test failures,
     tracebacks, non-zero exits), newest first dropped last, capped at
-    ``_SUMMARY_MAX_LINES`` and ``_SUMMARY_MAX_BYTES``. This is what a caller gets
-    by default; the raw tail is behind ``include_raw_log`` because it can run
-    long and, for a security repo, quotes attack payloads a scanning gateway
-    may flag and withhold. Being small and signal-only, the summary is far more
-    likely to pass such a gateway than the raw tail; whether it does is the
-    gateway's call, not this tool's.
+    ``_SUMMARY_MAX_LINES`` and ``_SUMMARY_MAX_BYTES``. It is returned alongside
+    the log, and alone when ``include_raw_log`` is off: for a security repo the
+    log quotes attack payloads a scanning gateway may flag and withhold, where
+    the small, signal-only summary is far more likely to pass; whether it does
+    is the gateway's call, not this tool's.
     """
     hits = [line for line in log_text.split("\n") if line and _FAILURE_SIGNAL.search(line)]
     kept = hits[-_SUMMARY_MAX_LINES:]
@@ -362,39 +362,39 @@ async def get_failed_job_logs(
     owner: str | None,
     repo: str,
     run_id: int,
-    tail_lines: int = DEFAULT_LOG_TAIL_LINES,
-    include_raw_log: bool = False,
+    tail_lines: int | None = None,
+    include_raw_log: bool = True,
 ) -> dict[str, Any]:
-    """Get the end of the log of each failed job in a workflow run.
+    """Get the log of each failed job in a workflow run.
 
     A job counts as failed when its conclusion is "failure" or "timed_out".
-    For each, a ``failure_summary`` is returned by default: the lines of the log
-    tail that name the cause (error annotations, test failures, tracebacks,
-    non-zero exits), with ANSI escapes and per-line timestamps removed, along
-    with the names of the steps that failed. The full ``tail_lines``-line tail
-    is returned as ``log`` only when ``include_raw_log`` is set — it can run to
-    the byte cap and, for a repository whose CI quotes attack corpora, a
-    scanning gateway may flag and withhold it, where the small, signal-only
-    summary is far more likely to pass.
+    For each, the whole cleaned log (ANSI escapes and per-line timestamps
+    removed) is returned as ``log``, bounded by bytes rather than lines, so the
+    output of the step that failed is not cut off by a short line tail. Each job
+    also gets a ``failure_summary``, the log lines that name the cause (error
+    annotations, test failures, tracebacks, non-zero exits), and the names of
+    the steps that failed. Set ``include_raw_log`` to False for the summary
+    alone: for a repository whose CI quotes attack corpora, a scanning gateway
+    may flag and withhold the log, where the small, signal-only summary is far
+    more likely to pass.
 
-    Limits, each reported in the result when it applies: ``tail_lines`` is
-    capped at 1000 (the value used is returned); logs are fetched for at most
-    5 failed jobs (``failed_jobs_omitted`` counts the rest); and all log text
-    together stays within 256 KiB, split evenly between the jobs (a job whose
-    log or summary was cut has ``truncated`` set). Only the first 300 jobs of a
-    run are examined: when ``jobs_truncated`` is set the run has more, and the
-    failed-job counts cover only those examined.
+    Limits, each reported in the result when it applies: logs are fetched for
+    at most 5 failed jobs (``failed_jobs_omitted`` counts the rest); and all log
+    text together stays within 256 KiB, split evenly between the jobs, keeping
+    the end of a log that is longer (a job whose log or summary was cut has
+    ``truncated`` set). Only the first 300 jobs of a run are examined: when
+    ``jobs_truncated`` is set the run has more, and the failed-job counts cover
+    only those examined.
 
     Args:
         owner: Repository owner (defaults to GITHUB_DEFAULT_ORG if unset)
         repo: Repository name
         run_id: Workflow run ID
-        tail_lines: Lines of the raw tail to scan for the summary, and to
-            return as ``log`` when ``include_raw_log`` is set (default 200,
-            max 1000)
-        include_raw_log: Also return the full cleaned tail as ``log`` (default
-            False). The raw tail may be withheld by a scanning gateway; the
-            summary is not.
+        tail_lines: Keep only the last this many lines of each log (default:
+            unset, the whole log within the byte budget; a non-positive value
+            is treated as unset)
+        include_raw_log: Return the cleaned log as ``log`` (default True); off,
+            only the summary is returned
 
     Returns:
         {"run_id", "tail_lines", "failed_job_count", "failed_jobs_omitted",
@@ -405,9 +405,8 @@ async def get_failed_job_logs(
     owner = resolve_owner(owner)
     repo = validate_name(repo, "repo")
     run_id = validate_positive_int(run_id, "run_id")
-    if tail_lines < 1:
-        tail_lines = DEFAULT_LOG_TAIL_LINES
-    tail_lines = min(tail_lines, MAX_LOG_TAIL_LINES)
+    if tail_lines is not None and tail_lines < 1:
+        tail_lines = None
 
     client = get_client()
     jobs, jobs_truncated = await _list_run_jobs(client, owner, repo, run_id)
@@ -422,10 +421,10 @@ async def get_failed_job_logs(
             tail_bytes=MAX_LOG_TOTAL_BYTES,
         )
         # One 256 KiB budget covers all log text, split evenly between jobs. The
-        # summary is log text too, so when the raw tail is also returned the
+        # summary is log text too, so when the log is also returned the
         # summary's allowance comes out of the same per-job share, keeping the
-        # pair within budget (the summary has priority; the raw tail takes what
-        # is left).
+        # pair within budget (the summary has priority; the log takes what is
+        # left).
         per_job = MAX_LOG_TOTAL_BYTES // len(selected)
         raw_budget = max(per_job - _SUMMARY_MAX_BYTES, 0) if include_raw_log else per_job
         tail = _tail_log(download, tail_lines, raw_budget)
