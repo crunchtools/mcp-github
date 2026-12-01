@@ -95,7 +95,7 @@ publish = "pypi"
 repo-kinds = ["mcp-server"]
 # The release bump moves these with pyproject.toml; the code reads its own
 # version from package metadata.
-version-files = ["server.json"]
+version-files = ["server.json", "Containerfile"]
 
 [tool.sdlc.image]
 # Written by crunchtools/sdlc's scripts/convert_repo.py: moved from the workflows.
