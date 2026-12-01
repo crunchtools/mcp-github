@@ -4,6 +4,7 @@ This module creates and configures the MCP server with all tools.
 """
 
 import logging
+from importlib.metadata import version
 from typing import Annotated, Any, Literal
 
 from fastmcp import FastMCP
@@ -58,7 +59,7 @@ READ_ONLY = {"readOnlyHint": True}
 
 mcp = FastMCP(
     name="mcp-github",
-    version="2.2.0",
+    version=version("mcp-github-crunchtools"),
     instructions=(
         "Secure MCP server for GitHub repositories: issues, pull requests "
         "(open, review discussion, diffs, CI checks, merge), Actions runs and "
