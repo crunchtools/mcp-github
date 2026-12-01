@@ -733,18 +733,19 @@ async def get_failed_job_logs_tool(
     run_id: Annotated[int, Field(ge=1)],
     tail_lines: int | None = None,
     owner: str | None = None,
-    include_raw_log: bool = True,
+    include_raw_log: bool = False,
 ) -> dict[str, Any]:
-    """Get the log and failure summary of each failed job in a GitHub Actions run.
+    """Get the failure summary of each failed job in a GitHub Actions run.
 
-    Returns, for every job that failed or timed out, the whole cleaned log as
-    ``log`` (ANSI escapes and timestamps removed), bounded by bytes rather than
-    lines so the failing step's output is not cut off; a ``failure_summary`` of
-    the lines that name the cause (error annotations, test failures,
-    tracebacks, non-zero exits); and the names of the steps that failed. Set
-    ``include_raw_log`` to False for the summary alone: for a repository whose
-    CI output quotes attack corpora, a scanning gateway may flag and withhold
-    the log, where the small, signal-only summary is far more likely to pass.
+    Returns, for every job that failed or timed out, a ``failure_summary``: the
+    lines of the whole log, bounded by bytes rather than lines, that name the
+    cause (error annotations, test failures, tracebacks, non-zero exits), with
+    ANSI escapes and timestamps removed, plus the names of the steps that
+    failed. Set ``include_raw_log`` to also get the whole cleaned log as
+    ``log``. It is opt-in: CI output can carry unmasked secrets and, for a
+    repository whose CI quotes attack corpora, a scanning gateway may flag and
+    withhold it, where the small, signal-only summary is far more likely to
+    pass.
 
     Logs are fetched for at most 5 failed jobs and all log text together is
     capped at 256 KiB, keeping the end of a longer log; ``truncated`` and
@@ -758,8 +759,8 @@ async def get_failed_job_logs_tool(
         tail_lines: Keep only the last this many lines of each log (default:
             unset, the whole log within the byte cap)
         owner: Repository owner (defaults to GITHUB_DEFAULT_ORG if unset)
-        include_raw_log: Return the cleaned log as ``log`` (default True); off,
-            only the summary is returned
+        include_raw_log: Also return the whole cleaned log as ``log`` (default
+            False)
 
     Returns:
         {"run_id", "tail_lines", "failed_job_count", "failed_jobs_omitted",

@@ -1515,8 +1515,8 @@ class TestFailedJobLogs:
         }
 
     @pytest.mark.asyncio
-    async def test_summary_keeps_the_failure_signal_and_can_omit_the_log(self) -> None:
-        """Without the log, the cause lines alone are returned."""
+    async def test_summary_keeps_the_failure_signal_and_omits_the_raw_log(self) -> None:
+        """The default returns the cause lines, not the whole log, and no raw log."""
         from mcp_github_crunchtools.tools import get_failed_job_logs
 
         raw = (
@@ -1533,9 +1533,7 @@ class TestFailedJobLogs:
         backend = _LogBackend(jobs=[_failed_job(2)], logs={2: raw})
 
         with _patch_transport(backend):
-            result = await get_failed_job_logs(
-                owner="o", repo="r", run_id=77, include_raw_log=False
-            )
+            result = await get_failed_job_logs(owner="o", repo="r", run_id=77)
 
         job = result["jobs"][0]
         assert "log" not in job
@@ -1545,16 +1543,16 @@ class TestFailedJobLogs:
         assert "E       AssertionError: Braille loses 2" in summary
         assert "##[error]Process completed with exit code 1." in summary
         # Lines carrying no failure signal are dropped — including the payload a
-        # security repo's own test output quotes, which is why the summary can be
-        # had without the log.
+        # security repo's own test output quotes, which is why the summary (not
+        # the log) is the default.
         assert not any("exfiltrate secrets" in line for line in summary)
         assert "collecting ..." not in summary
         assert "tests/test_x.py::test_ok PASSED" not in summary
         assert job["summary_lines"] == len(summary)
 
     @pytest.mark.asyncio
-    async def test_log_is_returned_by_default(self) -> None:
-        """The log returns alongside the summary unless include_raw_log is off."""
+    async def test_include_raw_log_adds_the_whole_log(self) -> None:
+        """With include_raw_log the log returns alongside the summary."""
         from mcp_github_crunchtools.tools import get_failed_job_logs
 
         raw = (
@@ -1565,10 +1563,8 @@ class TestFailedJobLogs:
         backend = _LogBackend(jobs=[_failed_job(2)], logs={2: raw})
 
         with _patch_transport(backend):
-            summary_only = await get_failed_job_logs(
-                owner="o", repo="r", run_id=77, include_raw_log=False
-            )
-            full = await get_failed_job_logs(owner="o", repo="r", run_id=77)
+            summary_only = await get_failed_job_logs(owner="o", repo="r", run_id=77)
+            full = await get_failed_job_logs(owner="o", repo="r", run_id=77, include_raw_log=True)
 
         assert "log" not in summary_only["jobs"][0]
         assert summary_only["jobs"][0]["failure_summary"]
@@ -1643,7 +1639,9 @@ class TestFailedJobLogs:
         backend = _LogBackend(jobs=[_failed_job(2)], logs={2: _log_lines(1500)})
 
         with _patch_transport(backend):
-            result = await get_failed_job_logs(owner="o", repo="r", run_id=77, tail_lines=requested)
+            result = await get_failed_job_logs(
+                owner="o", repo="r", run_id=77, tail_lines=requested, include_raw_log=True
+            )
 
         assert result["tail_lines"] == used
         assert result["jobs"][0]["log_lines"] == lines
@@ -1652,7 +1650,10 @@ class TestFailedJobLogs:
 
     @pytest.mark.asyncio
     async def test_error_far_from_the_end_is_not_cut_off(self) -> None:
-        """A failing check followed by 1000+ lines of later output still shows."""
+        """A failing check followed by 1000+ lines of later output still shows.
+
+        The default summary carries its error line; the opt-in log carries all of it.
+        """
         from mcp_github_crunchtools.tools import get_failed_job_logs
 
         raw = (
@@ -1664,8 +1665,10 @@ class TestFailedJobLogs:
         backend = _LogBackend(jobs=[_failed_job(2)], logs={2: raw})
 
         with _patch_transport(backend):
-            result = await get_failed_job_logs(owner="o", repo="r", run_id=77)
+            default = await get_failed_job_logs(owner="o", repo="r", run_id=77)
+            result = await get_failed_job_logs(owner="o", repo="r", run_id=77, include_raw_log=True)
 
+        assert "##[error]ruff failed with exit code 1" in default["jobs"][0]["failure_summary"]
         job = result["jobs"][0]
         assert job["truncated"] is False
         assert job["log_lines"] == 1252
@@ -1681,7 +1684,7 @@ class TestFailedJobLogs:
         backend = _LogBackend(jobs=[_failed_job(2)], logs={2: _log_lines(1000, text="x" * 2000)})
 
         with _patch_transport(backend):
-            result = await get_failed_job_logs(owner="o", repo="r", run_id=77)
+            result = await get_failed_job_logs(owner="o", repo="r", run_id=77, include_raw_log=True)
 
         job = result["jobs"][0]
         assert result["truncated"] is True
@@ -1708,7 +1711,7 @@ class TestFailedJobLogs:
         )
 
         with _patch_transport(backend):
-            result = await get_failed_job_logs(owner="o", repo="r", run_id=77)
+            result = await get_failed_job_logs(owner="o", repo="r", run_id=77, include_raw_log=True)
 
         assert result["failed_job_count"] == MAX_FAILED_JOB_LOGS + 2
         assert result["failed_jobs_omitted"] == 2

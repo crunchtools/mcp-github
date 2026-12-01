@@ -334,11 +334,12 @@ def _failure_summary(log_text: str) -> dict[str, Any]:
 
     Keeps only the lines that name the cause (error annotations, test failures,
     tracebacks, non-zero exits), newest first dropped last, capped at
-    ``_SUMMARY_MAX_LINES`` and ``_SUMMARY_MAX_BYTES``. It is returned alongside
-    the log, and alone when ``include_raw_log`` is off: for a security repo the
-    log quotes attack payloads a scanning gateway may flag and withhold, where
-    the small, signal-only summary is far more likely to pass; whether it does
-    is the gateway's call, not this tool's.
+    ``_SUMMARY_MAX_LINES`` and ``_SUMMARY_MAX_BYTES``. This is what a caller gets
+    by default; the log is behind ``include_raw_log`` because it can run long
+    and, for a security repo, quotes attack payloads a scanning gateway may
+    flag and withhold. Being small and signal-only, the summary is far more
+    likely to pass such a gateway than the log; whether it does is the
+    gateway's call, not this tool's.
     """
     hits = [line for line in log_text.split("\n") if line and _FAILURE_SIGNAL.search(line)]
     kept = hits[-_SUMMARY_MAX_LINES:]
@@ -363,20 +364,20 @@ async def get_failed_job_logs(
     repo: str,
     run_id: int,
     tail_lines: int | None = None,
-    include_raw_log: bool = True,
+    include_raw_log: bool = False,
 ) -> dict[str, Any]:
-    """Get the log of each failed job in a workflow run.
+    """Get the failure summary, and optionally the log, of each failed job in a run.
 
     A job counts as failed when its conclusion is "failure" or "timed_out".
-    For each, the whole cleaned log (ANSI escapes and per-line timestamps
-    removed) is returned as ``log``, bounded by bytes rather than lines, so the
-    output of the step that failed is not cut off by a short line tail. Each job
-    also gets a ``failure_summary``, the log lines that name the cause (error
-    annotations, test failures, tracebacks, non-zero exits), and the names of
-    the steps that failed. Set ``include_raw_log`` to False for the summary
-    alone: for a repository whose CI quotes attack corpora, a scanning gateway
-    may flag and withhold the log, where the small, signal-only summary is far
-    more likely to pass.
+    Each job's whole cleaned log (ANSI escapes and per-line timestamps removed)
+    is read, bounded by bytes rather than lines, so the output of the step that
+    failed is not cut off by a short line tail. For each, a ``failure_summary``
+    is returned: the log lines that name the cause (error annotations, test
+    failures, tracebacks, non-zero exits), with the names of the steps that
+    failed. The log itself is returned as ``log`` only when ``include_raw_log``
+    is set: CI output can carry unmasked secrets or, for a repository whose CI
+    quotes attack corpora, payloads a scanning gateway may flag and withhold,
+    where the small, signal-only summary is far more likely to pass.
 
     Limits, each reported in the result when it applies: logs are fetched for
     at most 5 failed jobs (``failed_jobs_omitted`` counts the rest); and all log
@@ -393,8 +394,8 @@ async def get_failed_job_logs(
         tail_lines: Keep only the last this many lines of each log (default:
             unset, the whole log within the byte budget; a non-positive value
             is treated as unset)
-        include_raw_log: Return the cleaned log as ``log`` (default True); off,
-            only the summary is returned
+        include_raw_log: Also return the cleaned log as ``log`` (default
+            False)
 
     Returns:
         {"run_id", "tail_lines", "failed_job_count", "failed_jobs_omitted",

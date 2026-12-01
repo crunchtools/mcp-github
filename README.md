@@ -69,7 +69,7 @@ permission the tool needs (see [Token permissions](#token-permissions)).
 |------|--------------|------------|
 | `list_workflow_runs_tool` | List workflow runs, filtered by branch or status | Actions: read |
 | `get_workflow_run_tool` | One run's status, conclusion, head SHA and jobs (no logs) | Actions: read |
-| `get_failed_job_logs_tool` | The whole log of each failed job in a run, bounded by bytes, plus a failure summary (the cause lines) | Actions: read |
+| `get_failed_job_logs_tool` | A failure summary (the cause lines) of each failed job's whole log in a run; the log itself with `include_raw_log` | Actions: read |
 | `trigger_workflow_tool` | Start a fresh run via `workflow_dispatch` (*write*) | Actions: write |
 | `rerun_workflow_run_tool` | Re-run every job of a run (*write*) | Actions: write |
 | `rerun_failed_jobs_tool` | Re-run only the failed jobs of a run (*write*) | Actions: write |
@@ -124,14 +124,14 @@ repository is `org`/`repo`).
   `pagination.next_page` for more.
 - `get_workflow_run_tool` lists up to 300 jobs; `jobs_truncated` says when the
   run has more.
-- `get_failed_job_logs_tool` returns each failed job's whole cleaned log as
-  `log`/`log_lines`, bounded by bytes rather than lines, plus a
-  `failure_summary` of the lines that name the cause (error annotations, test
-  failures, tracebacks, non-zero exits). It covers at most 5 failed jobs and at
-  most 256 KiB of log text in all, split evenly between the jobs, keeping the
-  end of a longer log. `tail_lines` optionally keeps only the last N lines.
-  Pass `include_raw_log=false` for the summary alone; a scanning gateway may
-  withhold the log where it delivers the summary. `failed_jobs_omitted` counts
+- `get_failed_job_logs_tool` returns a `failure_summary` per job by default —
+  the lines that name the cause (error annotations, test failures, tracebacks,
+  non-zero exits) — scanning each failed job's whole cleaned log, bounded by
+  bytes rather than lines. It covers at most 5 failed jobs and at most 256 KiB
+  of log text in all, split evenly between the jobs, keeping the end of a
+  longer log. `tail_lines` optionally keeps only the last N lines. Pass
+  `include_raw_log=true` to also get the log as `log`/`log_lines`; a scanning
+  gateway may withhold it where it delivers the summary. `failed_jobs_omitted` counts
   the jobs left out, and
   `truncated` is set on a job whose log or summary was cut and on the result
   when anything was. Only the first 300 jobs of a run are examined;
