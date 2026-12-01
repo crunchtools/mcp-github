@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `__version__` comes from the installed package metadata, so a release that bumps pyproject.toml can no longer leave it stale (a2140).
 - `.sdlc/bin/sdlc` is sdlc's current bootstrap again: cosign comes from Red Hat's hardened image on registry.access.redhat.com, never ghcr.io (a2130).
 
 ## [2.2.0] - 2026-11-23

@@ -26,10 +26,11 @@ Example with Claude Code:
 """
 
 import argparse
+from importlib.metadata import version
 
 from .server import mcp
 
-__version__ = "2.2.0"
+__version__ = version("mcp-github-crunchtools")
 __all__ = ["main", "mcp"]
 
 
